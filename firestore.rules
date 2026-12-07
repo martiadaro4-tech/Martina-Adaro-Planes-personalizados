@@ -1,0 +1,291 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isEmailVerified() && request.auth.uid == userId;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function parentUserExistsOrBatch(userId) {
+      return parentUserExists(userId) || existsAfter(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // --- Domain Enum Validators ---
+    function isGoal(val) {
+      return val in ['Hipertrofia', 'Fuerza', 'Full Body', 'Recomposición', 'Resistencia'];
+    }
+
+    function isLevel(val) {
+      return val in ['Inicial', 'Intermedio', 'Avanzado'];
+    }
+
+    function isClientStatus(val) {
+      return val in ['Activo', 'Por vencer', 'Sin plan'];
+    }
+
+    function isMuscle(val) {
+      return val in ['Pecho', 'Espalda', 'Piernas', 'Hombros', 'Brazos', 'Core'];
+    }
+
+    function isEquipment(val) {
+      return val in ['Barra', 'Mancuernas', 'Polea', 'Máquina', 'Peso corporal'];
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidContactInfo(c) {
+      return c is map
+        && c.keys().hasAll(['displayName', 'phone', 'email', 'instagram', 'location', 'footerNote', 'includeInPlans'])
+        && c.keys().hasOnly(['displayName', 'phone', 'email', 'instagram', 'location', 'footerNote', 'includeInPlans'])
+        && c.displayName is string && c.displayName.size() <= 120
+        && c.phone is string && c.phone.size() <= 40
+        && c.email is string && c.email.size() <= 160
+        && c.instagram is string && c.instagram.size() <= 80
+        && c.location is string && c.location.size() <= 120
+        && c.footerNote is string && c.footerNote.size() <= 300
+        && c.includeInPlans is bool;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data is map
+        && data.keys().hasAll(['ownerId', 'email', 'contactInfo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'email', 'contactInfo', 'activePlanId', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.email is string && data.email.size() <= 160
+        && isValidContactInfo(data.contactInfo)
+        && (!('activePlanId' in data) || isValidId(data.activePlanId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlan(data, userId, planId) {
+      return data is map
+        && data.keys().hasAll(['id', 'ownerId', 'name', 'goal', 'level', 'weeks', 'planUpdatedDate', 'days', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'goal', 'level', 'weeks', 'clientId', 'planUpdatedDate', 'isTemplate', 'days', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == planId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && isGoal(data.goal)
+        && isLevel(data.level)
+        && data.weeks is number && data.weeks >= 1 && data.weeks <= 52
+        && (!('clientId' in data) || isValidId(data.clientId))
+        && data.planUpdatedDate is string && data.planUpdatedDate.size() <= 32
+        && (!('isTemplate' in data) || data.isTemplate is bool)
+        && data.days is list && data.days.size() <= 14
+        && (data.days.size() == 0 || data.days[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClient(data, userId, clientId) {
+      return data is map
+        && data.keys().hasAll(['id', 'ownerId', 'name', 'goal', 'level', 'renewalDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'goal', 'level', 'phone', 'weightKg', 'heightCm',
+          'birthDate', 'activePlanId', 'renewalDate', 'status', 'monthlyFee',
+          'paymentDueDay', 'lastPaidMonth', 'lastReminderSentAt', 'notes',
+          'evaluations', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == clientId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && isGoal(data.goal)
+        && isLevel(data.level)
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('weightKg' in data) || (data.weightKg is string && data.weightKg.size() <= 20))
+        && (!('heightCm' in data) || (data.heightCm is string && data.heightCm.size() <= 20))
+        && (!('birthDate' in data) || (data.birthDate is string && data.birthDate.size() <= 20))
+        && (!('activePlanId' in data) || isValidId(data.activePlanId))
+        && data.renewalDate is string && data.renewalDate.size() <= 32
+        && isClientStatus(data.status)
+        && (!('monthlyFee' in data) || (data.monthlyFee is string && data.monthlyFee.size() <= 40))
+        && (!('paymentDueDay' in data) || (data.paymentDueDay is number && data.paymentDueDay >= 1 && data.paymentDueDay <= 31))
+        && (!('lastPaidMonth' in data) || (data.lastPaidMonth is string && data.lastPaidMonth.size() <= 16))
+        && (!('lastReminderSentAt' in data) || (data.lastReminderSentAt is string && data.lastReminderSentAt.size() <= 32))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && (!('evaluations' in data) || (data.evaluations is list && data.evaluations.size() <= 30 && (data.evaluations.size() == 0 || data.evaluations[0] is map)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExercise(data, userId, exerciseId) {
+      return data is map
+        && data.keys().hasAll(['id', 'ownerId', 'name', 'muscle', 'equipment', 'cue', 'defaultSets', 'defaultReps', 'defaultRestSec', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'muscle', 'equipment', 'cue', 'defaultSets', 'defaultReps', 'defaultRestSec', 'isCustom', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == exerciseId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && isMuscle(data.muscle)
+        && isEquipment(data.equipment)
+        && data.cue is string && data.cue.size() <= 400
+        && data.defaultSets is number && data.defaultSets >= 1 && data.defaultSets <= 20
+        && data.defaultReps is string && data.defaultReps.size() <= 40
+        && data.defaultRestSec is number && data.defaultRestSec >= 0 && data.defaultRestSec <= 600
+        && (!('isCustom' in data) || data.isCustom is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Match Rules ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['contactInfo', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['activePlanId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['contactInfo', 'activePlanId', 'email', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      match /plans/{planId} {
+        allow get: if isValidId(userId) && isValidId(planId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(planId)
+          && isOwner(userId)
+          && isValidPlan(incoming(), userId, planId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsOrBatch(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(planId)
+          && isOwner(userId)
+          && isValidPlan(incoming(), userId, planId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'goal', 'level', 'weeks', 'clientId', 'planUpdatedDate', 'isTemplate', 'days', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['clientId', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['days', 'planUpdatedDate', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(planId) && isOwner(userId) && parentUserExists(userId);
+      }
+
+      match /clients/{clientId} {
+        allow get: if isValidId(userId) && isValidId(clientId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(clientId)
+          && isOwner(userId)
+          && isValidClient(incoming(), userId, clientId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsOrBatch(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(clientId)
+          && isOwner(userId)
+          && isValidClient(incoming(), userId, clientId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'goal', 'level', 'phone', 'weightKg', 'heightCm',
+              'birthDate', 'activePlanId', 'renewalDate', 'status', 'monthlyFee',
+              'paymentDueDay', 'lastPaidMonth', 'lastReminderSentAt', 'notes',
+              'evaluations', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['activePlanId', 'status', 'renewalDate', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastPaidMonth', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastReminderSentAt', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['evaluations', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(clientId) && isOwner(userId) && parentUserExists(userId);
+      }
+
+      match /exercises/{exerciseId} {
+        allow get: if isValidId(userId) && isValidId(exerciseId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(exerciseId)
+          && isOwner(userId)
+          && isValidExercise(incoming(), userId, exerciseId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExistsOrBatch(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(exerciseId)
+          && isOwner(userId)
+          && isValidExercise(incoming(), userId, exerciseId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'muscle', 'equipment', 'cue', 'defaultSets', 'defaultReps', 'defaultRestSec', 'isCustom', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(exerciseId) && isOwner(userId) && parentUserExists(userId);
+      }
+    }
+  }
+}
